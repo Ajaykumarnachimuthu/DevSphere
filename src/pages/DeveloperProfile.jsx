@@ -415,12 +415,17 @@ export function DeveloperProfile() {
       try {
         const updated = await projectsApi.toggleLike(projectId);
         if (updated && typeof updated.likes === "number") {
+          const serverLiked = Boolean(updated.liked);
+          recordProjectLiked(projectId, serverLiked);
+          setLikedProjectIds(getLikedProjects());
           setDeveloperProjects((prev) =>
-            prev.map((p) => (String(p.id) === String(projectId) ? { ...p, likes: updated.likes } : p))
+            prev.map((p) => (String(p.id) === String(projectId) ? { ...p, likes: updated.likes, liked: serverLiked } : p))
           );
         }
       } catch (err) {
-        console.warn("Backend project like sync failed, preserved locally:", err);
+        toggleProjectLikedLocal(projectId);
+        setLikedProjectIds(getLikedProjects());
+        console.warn("Backend project like sync failed, rolled back:", err);
       }
     }
   };
@@ -449,12 +454,17 @@ export function DeveloperProfile() {
       try {
         const updated = await blogsApi.toggleLike(blogId);
         if (updated && typeof updated.likes === "number") {
+          const serverLiked = Boolean(updated.liked);
+          recordBlogLiked(blogId, serverLiked);
+          setLikedBlogIds(getLikedBlogs());
           setDeveloperBlogs((prev) =>
-            prev.map((b) => (String(b.id) === String(blogId) ? { ...b, likes: updated.likes } : b))
+            prev.map((b) => (String(b.id) === String(blogId) ? { ...b, likes: updated.likes, liked: serverLiked } : b))
           );
         }
       } catch (err) {
-        console.warn("Backend blog like sync failed, preserved locally:", err);
+        toggleBlogLikedLocal(blogId);
+        setLikedBlogIds(getLikedBlogs());
+        console.warn("Backend blog like sync failed, rolled back:", err);
       }
     }
   };

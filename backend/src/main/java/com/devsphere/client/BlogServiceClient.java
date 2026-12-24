@@ -34,6 +34,8 @@ public class BlogServiceClient {
 
     private final RestClient restClient;
     private final InternalTokenService internalTokenService;
+    private volatile long unreachableUntilMs = 0L;
+    private static final long CIRCUIT_COOLDOWN_MS = 30_000L;
 
     public BlogServiceClient(
             @Value("${devsphere.services.blog.base-url:http://localhost:8081}") String baseUrl,
@@ -42,7 +44,7 @@ public class BlogServiceClient {
         this.internalTokenService = internalTokenService;
 
         SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
-        factory.setConnectTimeout(Duration.ofMillis(timeoutMs));
+        factory.setConnectTimeout(Duration.ofMillis(Math.min(timeoutMs, 1000)));
         factory.setReadTimeout(Duration.ofMillis(timeoutMs));
 
         this.restClient = RestClient.builder()
@@ -52,6 +54,17 @@ public class BlogServiceClient {
                 .build();
 
         log.info("Initialized BlogServiceClient connecting to: {}", baseUrl);
+    }
+
+    private void ensureAvailable() {
+        if (System.currentTimeMillis() < unreachableUntilMs) {
+            throw new ServiceUnavailableException("Blog Service (Port 8081) is in fast-fallback cooldown.");
+        }
+    }
+
+    private ServiceUnavailableException markUnreachable(String message, ResourceAccessException e) {
+        unreachableUntilMs = System.currentTimeMillis() + CIRCUIT_COOLDOWN_MS;
+        return new ServiceUnavailableException(message, e);
     }
 
     private HttpHeaders buildHeaders(UserPrincipal principal) {
@@ -66,188 +79,151 @@ public class BlogServiceClient {
         return headers;
     }
 
+    private <T> T execute(String unavailableMessage, java.util.function.Supplier<T> call) {
+        ensureAvailable();
+        try {
+            return call.get();
+        } catch (ResourceAccessException e) {
+            throw markUnreachable(unavailableMessage, e);
+        }
+    }
+
     public PagedResponse<BlogResponse> getBlogs(String category, String search, Pageable pageable,
             UserPrincipal principal) {
-        try {
-            return restClient.get()
-                    .uri(uriBuilder -> uriBuilder
-                            .path("/api/v1/blogs")
-                            .queryParam("category", category)
-                            .queryParam("search", search)
-                            .queryParam("page", pageable.getPageNumber())
-                            .queryParam("size", pageable.getPageSize())
-                            .build())
-                    .headers(h -> h.addAll(buildHeaders(principal)))
-                    .retrieve()
-                    .onStatus(HttpStatusCode::isError, (req, resp) -> handleHttpError(resp.getStatusCode()))
-                    .body(new ParameterizedTypeReference<PagedResponse<BlogResponse>>() {
-                    });
-        } catch (ResourceAccessException e) {
-            throw new ServiceUnavailableException(
-                    "Blog Service (Port 8081) is currently unreachable. Project discovery, developer profiles, and authentication remain operational.",
-                    e);
-        }
+        return execute(
+                "Blog Service (Port 8081) is currently unreachable. Project discovery, developer profiles, and authentication remain operational.",
+                () -> restClient.get()
+                        .uri(uriBuilder -> uriBuilder
+                                .path("/api/v1/blogs")
+                                .queryParam("category", category)
+                                .queryParam("search", search)
+                                .queryParam("page", pageable.getPageNumber())
+                                .queryParam("size", pageable.getPageSize())
+                                .build())
+                        .headers(h -> h.addAll(buildHeaders(principal)))
+                        .retrieve()
+                        .onStatus(HttpStatusCode::isError, (req, resp) -> handleHttpError(resp.getStatusCode()))
+                        .body(new ParameterizedTypeReference<PagedResponse<BlogResponse>>() {
+                        }));
     }
 
     public BlogResponse getBlogById(UUID id, UserPrincipal principal) {
-        try {
-            return restClient.get()
-                    .uri("/api/v1/blogs/{id}", id)
-                    .headers(h -> h.addAll(buildHeaders(principal)))
-                    .retrieve()
-                    .onStatus(HttpStatusCode::isError, (req, resp) -> handleHttpError(resp.getStatusCode()))
-                    .body(BlogResponse.class);
-        } catch (ResourceAccessException e) {
-            throw new ServiceUnavailableException("Blog Service (Port 8081) is currently unreachable.", e);
-        }
+        return execute("Blog Service (Port 8081) is currently unreachable.", () -> restClient.get()
+                .uri("/api/v1/blogs/{id}", id)
+                .headers(h -> h.addAll(buildHeaders(principal)))
+                .retrieve()
+                .onStatus(HttpStatusCode::isError, (req, resp) -> handleHttpError(resp.getStatusCode()))
+                .body(BlogResponse.class));
     }
 
     public BlogResponse createBlog(CreateBlogRequest request, UserPrincipal principal) {
-        try {
-            return restClient.post()
-                    .uri("/api/v1/blogs")
-                    .headers(h -> h.addAll(buildHeaders(principal)))
-                    .body(request)
-                    .retrieve()
-                    .onStatus(HttpStatusCode::isError, (req, resp) -> handleHttpError(resp.getStatusCode()))
-                    .body(BlogResponse.class);
-        } catch (ResourceAccessException e) {
-            throw new ServiceUnavailableException(
-                    "Blog Service (Port 8081) is currently unreachable. Draft/article creation aborted.", e);
-        }
+        return execute("Blog Service (Port 8081) is currently unreachable. Draft/article creation aborted.",
+                () -> restClient.post()
+                        .uri("/api/v1/blogs")
+                        .headers(h -> h.addAll(buildHeaders(principal)))
+                        .body(request)
+                        .retrieve()
+                        .onStatus(HttpStatusCode::isError, (req, resp) -> handleHttpError(resp.getStatusCode()))
+                        .body(BlogResponse.class));
     }
 
     public List<BlogResponse> getDrafts(UserPrincipal principal) {
-        try {
-            return restClient.get()
-                    .uri("/api/v1/blogs/drafts")
-                    .headers(h -> h.addAll(buildHeaders(principal)))
-                    .retrieve()
-                    .onStatus(HttpStatusCode::isError, (req, resp) -> handleHttpError(resp.getStatusCode()))
-                    .body(new ParameterizedTypeReference<List<BlogResponse>>() {
-                    });
-        } catch (ResourceAccessException e) {
-            throw new ServiceUnavailableException("Blog Service (Port 8081) is currently unreachable.", e);
-        }
+        return execute("Blog Service (Port 8081) is currently unreachable.", () -> restClient.get()
+                .uri("/api/v1/blogs/drafts")
+                .headers(h -> h.addAll(buildHeaders(principal)))
+                .retrieve()
+                .onStatus(HttpStatusCode::isError, (req, resp) -> handleHttpError(resp.getStatusCode()))
+                .body(new ParameterizedTypeReference<List<BlogResponse>>() {
+                }));
     }
 
     public BlogResponse updateBlog(UUID id, UpdateBlogRequest request, UserPrincipal principal) {
-        try {
-            return restClient.put()
-                    .uri("/api/v1/blogs/{id}", id)
-                    .headers(h -> h.addAll(buildHeaders(principal)))
-                    .body(request)
-                    .retrieve()
-                    .onStatus(HttpStatusCode::isError, (req, resp) -> handleHttpError(resp.getStatusCode()))
-                    .body(BlogResponse.class);
-        } catch (ResourceAccessException e) {
-            throw new ServiceUnavailableException("Blog Service (Port 8081) is currently unreachable.", e);
-        }
+        return execute("Blog Service (Port 8081) is currently unreachable.", () -> restClient.put()
+                .uri("/api/v1/blogs/{id}", id)
+                .headers(h -> h.addAll(buildHeaders(principal)))
+                .body(request)
+                .retrieve()
+                .onStatus(HttpStatusCode::isError, (req, resp) -> handleHttpError(resp.getStatusCode()))
+                .body(BlogResponse.class));
     }
 
     public void deleteBlog(UUID id, UserPrincipal principal) {
-        try {
+        execute("Blog Service (Port 8081) is currently unreachable.", () -> {
             restClient.delete()
                     .uri("/api/v1/blogs/{id}", id)
                     .headers(h -> h.addAll(buildHeaders(principal)))
                     .retrieve()
                     .onStatus(HttpStatusCode::isError, (req, resp) -> handleHttpError(resp.getStatusCode()))
                     .toBodilessEntity();
-        } catch (ResourceAccessException e) {
-            throw new ServiceUnavailableException("Blog Service (Port 8081) is currently unreachable.", e);
-        }
+            return null;
+        });
     }
 
     public BlogResponse toggleLike(UUID id, UserPrincipal principal) {
-        try {
-            return restClient.post()
-                    .uri("/api/v1/blogs/{id}/like", id)
-                    .headers(h -> h.addAll(buildHeaders(principal)))
-                    .retrieve()
-                    .onStatus(HttpStatusCode::isError, (req, resp) -> handleHttpError(resp.getStatusCode()))
-                    .body(BlogResponse.class);
-        } catch (ResourceAccessException e) {
-            throw new ServiceUnavailableException("Blog Service (Port 8081) is currently unreachable.", e);
-        }
+        return execute("Blog Service (Port 8081) is currently unreachable.", () -> restClient.post()
+                .uri("/api/v1/blogs/{id}/like", id)
+                .headers(h -> h.addAll(buildHeaders(principal)))
+                .retrieve()
+                .onStatus(HttpStatusCode::isError, (req, resp) -> handleHttpError(resp.getStatusCode()))
+                .body(BlogResponse.class));
     }
 
     public BlogResponse toggleBookmark(UUID id, UserPrincipal principal) {
-        try {
-            return restClient.post()
-                    .uri("/api/v1/blogs/{id}/bookmark", id)
-                    .headers(h -> h.addAll(buildHeaders(principal)))
-                    .retrieve()
-                    .onStatus(HttpStatusCode::isError, (req, resp) -> handleHttpError(resp.getStatusCode()))
-                    .body(BlogResponse.class);
-        } catch (ResourceAccessException e) {
-            throw new ServiceUnavailableException("Blog Service (Port 8081) is currently unreachable.", e);
-        }
+        return execute("Blog Service (Port 8081) is currently unreachable.", () -> restClient.post()
+                .uri("/api/v1/blogs/{id}/bookmark", id)
+                .headers(h -> h.addAll(buildHeaders(principal)))
+                .retrieve()
+                .onStatus(HttpStatusCode::isError, (req, resp) -> handleHttpError(resp.getStatusCode()))
+                .body(BlogResponse.class));
     }
 
     public List<CommentResponse> getComments(UUID id, UserPrincipal principal) {
-        try {
-            return restClient.get()
-                    .uri("/api/v1/blogs/{id}/comments", id)
-                    .headers(h -> h.addAll(buildHeaders(principal)))
-                    .retrieve()
-                    .onStatus(HttpStatusCode::isError, (req, resp) -> handleHttpError(resp.getStatusCode()))
-                    .body(new ParameterizedTypeReference<List<CommentResponse>>() {
-                    });
-        } catch (ResourceAccessException e) {
-            throw new ServiceUnavailableException("Blog Service (Port 8081) is currently unreachable.", e);
-        }
+        return execute("Blog Service (Port 8081) is currently unreachable.", () -> restClient.get()
+                .uri("/api/v1/blogs/{id}/comments", id)
+                .headers(h -> h.addAll(buildHeaders(principal)))
+                .retrieve()
+                .onStatus(HttpStatusCode::isError, (req, resp) -> handleHttpError(resp.getStatusCode()))
+                .body(new ParameterizedTypeReference<List<CommentResponse>>() {
+                }));
     }
 
     public CommentResponse addComment(UUID id, CommentRequest request, UserPrincipal principal) {
-        try {
-            return restClient.post()
-                    .uri("/api/v1/blogs/{id}/comments", id)
-                    .headers(h -> h.addAll(buildHeaders(principal)))
-                    .body(request)
-                    .retrieve()
-                    .onStatus(HttpStatusCode::isError, (req, resp) -> handleHttpError(resp.getStatusCode()))
-                    .body(CommentResponse.class);
-        } catch (ResourceAccessException e) {
-            throw new ServiceUnavailableException("Blog Service (Port 8081) is currently unreachable.", e);
-        }
+        return execute("Blog Service (Port 8081) is currently unreachable.", () -> restClient.post()
+                .uri("/api/v1/blogs/{id}/comments", id)
+                .headers(h -> h.addAll(buildHeaders(principal)))
+                .body(request)
+                .retrieve()
+                .onStatus(HttpStatusCode::isError, (req, resp) -> handleHttpError(resp.getStatusCode()))
+                .body(CommentResponse.class));
     }
 
     public void deleteComment(UUID commentId, UserPrincipal principal) {
-        try {
+        execute("Blog Service (Port 8081) is currently unreachable.", () -> {
             restClient.delete()
                     .uri("/api/v1/blogs/comments/{commentId}", commentId)
                     .headers(h -> h.addAll(buildHeaders(principal)))
                     .retrieve()
                     .onStatus(HttpStatusCode::isError, (req, resp) -> handleHttpError(resp.getStatusCode()))
                     .toBodilessEntity();
-        } catch (ResourceAccessException e) {
-            throw new ServiceUnavailableException("Blog Service (Port 8081) is currently unreachable.", e);
-        }
+            return null;
+        });
     }
 
     public List<KnowledgeTrailResponse> getKnowledgeTrails() {
-        try {
-            return restClient.get()
-                    .uri("/api/v1/blogs/trails")
-                    .retrieve()
-                    .onStatus(HttpStatusCode::isError, (req, resp) -> handleHttpError(resp.getStatusCode()))
-                    .body(new ParameterizedTypeReference<List<KnowledgeTrailResponse>>() {
-                    });
-        } catch (ResourceAccessException e) {
-            throw new ServiceUnavailableException("Blog Service (Port 8081) is currently unreachable.", e);
-        }
+        return execute("Blog Service (Port 8081) is currently unreachable.", () -> restClient.get()
+                .uri("/api/v1/blogs/trails")
+                .retrieve()
+                .onStatus(HttpStatusCode::isError, (req, resp) -> handleHttpError(resp.getStatusCode()))
+                .body(new ParameterizedTypeReference<List<KnowledgeTrailResponse>>() {
+                }));
     }
 
     public KnowledgeTrailResponse getKnowledgeTrailById(UUID id) {
-        try {
-            return restClient.get()
-                    .uri("/api/v1/blogs/trails/{id}", id)
-                    .retrieve()
-                    .onStatus(HttpStatusCode::isError, (req, resp) -> handleHttpError(resp.getStatusCode()))
-                    .body(KnowledgeTrailResponse.class);
-        } catch (ResourceAccessException e) {
-            throw new ServiceUnavailableException("Blog Service (Port 8081) is currently unreachable.", e);
-        }
+        return execute("Blog Service (Port 8081) is currently unreachable.", () -> restClient.get()
+                .uri("/api/v1/blogs/trails/{id}", id)
+                .retrieve()
+                .onStatus(HttpStatusCode::isError, (req, resp) -> handleHttpError(resp.getStatusCode()))
+                .body(KnowledgeTrailResponse.class));
     }
 
     private void handleHttpError(HttpStatusCode status) {

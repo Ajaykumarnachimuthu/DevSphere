@@ -23,6 +23,23 @@ public class DataInitializer implements CommandLineRunner {
     }
 
     private void applySchemaUpdates() {
+        try {
+            Integer existingCols = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM information_schema.columns WHERE table_name = 'projects' AND column_name = 'bookmarks'",
+                Integer.class
+            );
+            Integer existingTrails = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM information_schema.tables WHERE table_name = 'knowledge_trails'",
+                Integer.class
+            );
+            if (existingCols != null && existingCols > 0 && existingTrails != null && existingTrails > 0) {
+                log.info("Database schema already up to date; skipping redundant DDL checks.");
+                return;
+            }
+        } catch (Exception ignored) {
+            // Fall through to apply DDL statements if metadata check fails
+        }
+
         log.info("Checking and applying database schema enhancements...");
         String[] ddlStatements = {
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INT NOT NULL DEFAULT 1",

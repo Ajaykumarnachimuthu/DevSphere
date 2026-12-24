@@ -189,8 +189,12 @@ export function BlogDetail() {
 
       setBlog(finalBlog);
       const locallyLiked = isBlogLiked(id);
-      const activeLiked = Boolean(finalBlog.liked || locallyLiked);
-      if (finalBlog.liked) recordBlogLiked(id, true);
+      const activeLiked = isAuthenticated ? Boolean(finalBlog.liked) : Boolean(finalBlog.liked || locallyLiked);
+      if (isAuthenticated) {
+        recordBlogLiked(id, Boolean(finalBlog.liked));
+      } else if (finalBlog.liked) {
+        recordBlogLiked(id, true);
+      }
       setIsLiked(activeLiked);
       setLikesCount(finalBlog.likes ?? 0);
       setIsBookmarked(finalBlog.bookmarked || false);
@@ -229,20 +233,27 @@ export function BlogDetail() {
   };
 
   const handleToggleLike = async () => {
+    if (!isAuthenticated) {
+      navigate("/login");
+      return;
+    }
     const { isLiked: nowLiked, delta } = toggleBlogLikedLocal(id);
     setIsLiked(nowLiked);
     setLikesCount((prev) => Math.max(0, prev + delta));
 
-    if (isAuthenticated) {
-      try {
-        const updated = await blogsApi.toggleLike(id);
-        if (updated && typeof updated.likes === "number") {
-          setLikesCount(updated.likes);
-          setIsLiked(Boolean(updated.liked));
-        }
-      } catch (err) {
-        console.warn("Blog like sync failed:", err);
+    try {
+      const updated = await blogsApi.toggleLike(id);
+      if (updated && typeof updated.likes === "number") {
+        const serverLiked = Boolean(updated.liked);
+        recordBlogLiked(id, serverLiked);
+        setLikesCount(updated.likes);
+        setIsLiked(serverLiked);
       }
+    } catch (err) {
+      toggleBlogLikedLocal(id);
+      setIsLiked(!nowLiked);
+      setLikesCount((prev) => Math.max(0, prev - delta));
+      console.warn("Blog like sync failed:", err);
     }
   };
 

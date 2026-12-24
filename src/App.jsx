@@ -1,4 +1,6 @@
+import { useEffect } from "react";
 import { BrowserRouter, Route, Routes } from "react-router-dom";
+import { warmUpBackend } from "./services/api";
 import { Home } from "./pages/Home";
 import { Login } from "./pages/Login";
 import { Signup } from "./pages/Signup";
@@ -16,6 +18,10 @@ import { ErrorBoundary } from "./components/ui/ErrorBoundary";
 import "./styles.css";
 
 export function App() {
+  useEffect(() => {
+    warmUpBackend();
+  }, []);
+
   return (
     <BrowserRouter>
       <ErrorBoundary>

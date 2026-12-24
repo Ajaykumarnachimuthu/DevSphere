@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { Shell } from "../components/layout/Shell";
 import { ProjectCard } from "../components/cards/ProjectCard";
 import { Button } from "../components/ui/Button";
@@ -23,6 +23,7 @@ const CATEGORIES = [
 ];
 
 export function Projects() {
+  const navigate = useNavigate();
   const { isAuthenticated } = useDevSphere();
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("All");
@@ -184,8 +185,13 @@ export function Projects() {
       if (list && list.length > 0) {
         const localLiked = getLikedProjects();
         const normalized = list.map((p) => {
-          const isLiked = localLiked.includes(String(p.id)) || Boolean(p.liked || p.likedByCurrentUser);
-          if (p.liked || p.likedByCurrentUser) recordProjectLiked(p.id, true);
+          const serverLiked = Boolean(p.liked || p.likedByCurrentUser);
+          const isLiked = isAuthenticated ? serverLiked : localLiked.includes(String(p.id)) || serverLiked;
+          if (isAuthenticated) {
+            recordProjectLiked(p.id, serverLiked);
+          } else if (serverLiked) {
+            recordProjectLiked(p.id, true);
+          }
           return {
             ...p,
             likes: p.likes || 0,
@@ -205,8 +211,10 @@ export function Projects() {
   };
 
   useEffect(() => {
-    fetchProjects();
-  }, [category, query, sort]);
+    const delayMs = query.trim() ? 200 : 0;
+    const timer = setTimeout(fetchProjects, delayMs);
+    return () => clearTimeout(timer);
+  }, [category, query, sort, isAuthenticated]);
 
   const filtered = useMemo(() => {
     const normalizedQuery = query.trim().toLowerCase();
@@ -238,36 +246,52 @@ export function Projects() {
   const handleLike = async (idOrTitle) => {
     const targetProject = items.find((p) => p.id === idOrTitle || p.title === idOrTitle);
     if (!targetProject) return;
+    if (!isAuthenticated) {
+      navigate("/login");
+      return;
+    }
     const targetKey = targetProject.id || targetProject.title;
 
     // Toggle in universal storage
-    const { isLiked, delta } = toggleProjectLikedLocal(targetKey);
+    const { isLiked: nowLiked, delta } = toggleProjectLikedLocal(targetKey);
     setLikedIds(getLikedProjects());
 
     // Optimistic UI update
     setItems((prev) =>
       prev.map((project) =>
         (project.id === targetKey || project.title === targetKey)
-          ? { ...project, likes: Math.max(0, (project.likes || 0) + delta) }
+          ? { ...project, likes: Math.max(0, (project.likes || 0) + delta), liked: nowLiked }
           : project
       )
     );
 
-    // Backend synchronization if authenticated
-    if (targetProject.id && isAuthenticated) {
+    // Backend synchronization
+    if (targetProject.id) {
       try {
         const updated = await projectsApi.toggleLike(targetProject.id);
         if (updated && typeof updated.likes === "number") {
+          const serverLiked = Boolean(updated.liked);
+          recordProjectLiked(targetProject.id, serverLiked);
+          setLikedIds(getLikedProjects());
           setItems((prev) =>
             prev.map((project) =>
               (project.id === targetKey || project.title === targetKey)
-                ? { ...project, likes: updated.likes }
+                ? { ...project, likes: updated.likes, liked: serverLiked }
                 : project
             )
           );
         }
       } catch (err) {
-        console.warn("Backend project like sync failed, kept locally:", err);
+        toggleProjectLikedLocal(targetKey);
+        setLikedIds(getLikedProjects());
+        setItems((prev) =>
+          prev.map((project) =>
+            (project.id === targetKey || project.title === targetKey)
+              ? { ...project, likes: Math.max(0, (project.likes || 0) - delta), liked: !nowLiked }
+              : project
+          )
+        );
+        console.warn("Backend project like sync failed, rolled back:", err);
       }
     }
   };

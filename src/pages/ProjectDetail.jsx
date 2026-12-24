@@ -105,8 +105,12 @@ export function ProjectDetail() {
 
       setProject(data);
       const locallyLiked = isProjectLiked(id);
-      const activeLiked = Boolean(data.liked || locallyLiked);
-      if (data.liked) recordProjectLiked(id, true);
+      const activeLiked = isAuthenticated ? Boolean(data.liked) : Boolean(data.liked || locallyLiked);
+      if (isAuthenticated) {
+        recordProjectLiked(id, Boolean(data.liked));
+      } else if (data.liked) {
+        recordProjectLiked(id, true);
+      }
       setIsLiked(activeLiked);
       setLikesCount(data.likes || 0);
       setIsBookmarked(data.bookmarked || false);
@@ -128,20 +132,27 @@ export function ProjectDetail() {
   };
 
   const handleToggleLike = async () => {
+    if (!isAuthenticated) {
+      navigate("/login");
+      return;
+    }
     const { isLiked: nowLiked, delta } = toggleProjectLikedLocal(id);
     setIsLiked(nowLiked);
     setLikesCount((prev) => Math.max(0, prev + delta));
 
-    if (isAuthenticated) {
-      try {
-        const updated = await projectsApi.toggleLike(id);
-        if (updated && typeof updated.likes === "number") {
-          setLikesCount(updated.likes);
-          setIsLiked(Boolean(updated.liked));
-        }
-      } catch (err) {
-        console.warn("Project like sync failed:", err);
+    try {
+      const updated = await projectsApi.toggleLike(id);
+      if (updated && typeof updated.likes === "number") {
+        const serverLiked = Boolean(updated.liked);
+        recordProjectLiked(id, serverLiked);
+        setLikesCount(updated.likes);
+        setIsLiked(serverLiked);
       }
+    } catch (err) {
+      toggleProjectLikedLocal(id);
+      setIsLiked(!nowLiked);
+      setLikesCount((prev) => Math.max(0, prev - delta));
+      console.warn("Project like sync failed:", err);
     }
   };
 

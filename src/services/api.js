@@ -21,10 +21,46 @@ export function setAuthToken(token) {
   }
 }
 
+const CACHE_TTL_MS = 60_000;
+const responseCache = new Map();
+const inFlightGets = new Map();
+
+export function invalidateApiCache(prefix = '') {
+  if (!prefix) {
+    responseCache.clear();
+    return;
+  }
+  for (const key of responseCache.keys()) {
+    if (key.includes(prefix)) {
+      responseCache.delete(key);
+    }
+  }
+}
+
+export function warmUpBackend() {
+  if (typeof window === 'undefined') return;
+  fetch(`${API_BASE_URL}/api/v1/projects?page=0&size=1`, { method: 'GET' }).catch(() => {});
+}
+
 async function request(endpoint, options = {}) {
   const url = `${API_BASE_URL}${endpoint}`;
   const token = getAuthToken();
   const isPublicAuth = endpoint.startsWith('/api/v1/auth/register') || endpoint.startsWith('/api/v1/auth/login');
+  const method = (options.method || 'GET').toUpperCase();
+  const isCacheableGet = method === 'GET' && !options.skipCache && !endpoint.startsWith('/api/v1/auth/me');
+  const cacheKey = `${token ? 'auth' : 'anon'}:${url}`;
+
+  if (isCacheableGet) {
+    const cached = responseCache.get(cacheKey);
+    if (cached && Date.now() - cached.ts < CACHE_TTL_MS) {
+      return cached.data;
+    }
+    if (inFlightGets.has(cacheKey)) {
+      return inFlightGets.get(cacheKey);
+    }
+  } else if (method !== 'GET') {
+    invalidateApiCache();
+  }
 
   const headers = {
     'Content-Type': 'application/json',
@@ -32,7 +68,7 @@ async function request(endpoint, options = {}) {
     ...(options.headers || {}),
   };
 
-  try {
+  const execFetch = (async () => {
     const response = await fetch(url, {
       ...options,
       headers,
@@ -52,11 +88,22 @@ async function request(endpoint, options = {}) {
       throw err;
     }
 
+    if (isCacheableGet) {
+      responseCache.set(cacheKey, { data, ts: Date.now() });
+    }
     return data;
-  } catch (error) {
-    // If backend is unreachable or network error, rethrow so callers can handle or fallback
-    throw error;
+  })();
+
+  if (isCacheableGet) {
+    inFlightGets.set(cacheKey, execFetch);
+    try {
+      return await execFetch;
+    } finally {
+      inFlightGets.delete(cacheKey);
+    }
   }
+
+  return execFetch;
 }
 
 // -----------------------------------------------------------------------------
@@ -100,6 +147,9 @@ export const authApi = {
       setAuthToken(null);
       localStorage.removeItem('loggedInUser');
       localStorage.removeItem('currentUser');
+      localStorage.removeItem('devsphere_liked_projects');
+      localStorage.removeItem('devsphere_liked_blogs');
+      invalidateApiCache();
     }
   },
 };

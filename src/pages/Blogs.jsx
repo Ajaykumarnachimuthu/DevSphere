@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { Navbar } from "../components/layout/Navbar";
 import { Footer } from "../components/layout/Footer";
 import { BlogCard } from "../components/cards/BlogCard";
 import { BlogCardSkeleton } from "../components/ui/Skeleton";
 import { EmptyState } from "../components/ui/EmptyState";
 import { blogsApi } from "../services/api";
+import { useDevSphere } from "../context/DevSphereContext";
 import { getLikedBlogs, toggleBlogLikedLocal, recordBlogLiked } from "../utils/likesStorage";
 
 const CATEGORIES = [
@@ -19,6 +20,8 @@ const CATEGORIES = [
 ];
 
 export function Blogs() {
+  const navigate = useNavigate();
+  const { isAuthenticated } = useDevSphere();
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("All");
   const [sort, setSort] = useState("Latest");
@@ -42,8 +45,14 @@ export function Blogs() {
         if (list && list.length > 0 && isMounted) {
           const localLiked = getLikedBlogs();
           const mapped = list.map((b) => {
-            const isLiked = localLiked.includes(String(b.id)) || Boolean(b.liked);
-            if (b.liked) recordBlogLiked(b.id, true);
+            const isLiked = isAuthenticated
+              ? Boolean(b.liked)
+              : localLiked.includes(String(b.id)) || Boolean(b.liked);
+            if (isAuthenticated) {
+              recordBlogLiked(b.id, Boolean(b.liked));
+            } else if (b.liked) {
+              recordBlogLiked(b.id, true);
+            }
             return {
               id: b.id,
               title: b.title,
@@ -74,29 +83,54 @@ export function Blogs() {
       }
     };
 
-    const timer = setTimeout(fetchBlogs, 200);
+    const delayMs = query.trim() ? 200 : 0;
+    const timer = setTimeout(fetchBlogs, delayMs);
     return () => {
       isMounted = false;
       clearTimeout(timer);
     };
-  }, [category, query]);
+  }, [category, query, isAuthenticated]);
 
   const handleLikeBlog = async (blogId) => {
     if (!blogId) return;
-    const { isLiked: nowLiked, delta } = toggleBlogLikedLocal(blogId);
+    if (!isAuthenticated) {
+      navigate("/login");
+      return;
+    }
+    const { isLiked: prevWasLiked, delta } = toggleBlogLikedLocal(blogId);
     setLikedBlogIds(getLikedBlogs());
     setBackendBlogs((prev) =>
-      prev.map((b) => (String(b.id) === String(blogId) ? { ...b, likes: Math.max(0, (b.likes || 0) + delta) } : b))
+      prev.map((b) =>
+        String(b.id) === String(blogId)
+          ? { ...b, likes: Math.max(0, (b.likes || 0) + delta), liked: prevWasLiked }
+          : b
+      )
     );
     try {
       const updated = await blogsApi.toggleLike(blogId);
       if (updated && typeof updated.likes === "number") {
+        const serverLiked = Boolean(updated.liked);
+        recordBlogLiked(blogId, serverLiked);
+        setLikedBlogIds(getLikedBlogs());
         setBackendBlogs((prev) =>
-          prev.map((b) => (String(b.id) === String(blogId) ? { ...b, likes: updated.likes } : b))
+          prev.map((b) =>
+            String(b.id) === String(blogId)
+              ? { ...b, likes: updated.likes, liked: serverLiked }
+              : b
+          )
         );
       }
     } catch {
-      // Keep optimistic update and localStorage intact for guests / network issues
+      // Roll back optimistic state on API error
+      toggleBlogLikedLocal(blogId);
+      setLikedBlogIds(getLikedBlogs());
+      setBackendBlogs((prev) =>
+        prev.map((b) =>
+          String(b.id) === String(blogId)
+            ? { ...b, likes: Math.max(0, (b.likes || 0) - delta), liked: !prevWasLiked }
+            : b
+        )
+      );
     }
   };
 
